@@ -83,7 +83,7 @@ class AutoClickService : AccessibilityService() {
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-        clickThread = HandlerThread("AutoClickThread", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        clickThread = HandlerThread("AutoClickThread", android.os.Process.THREAD_PRIORITY_DISPLAY)
         clickThread?.start()
         clickHandler = Handler(clickThread!!.looper)
 
