@@ -39,61 +39,44 @@ class AutoClickService : AccessibilityService() {
     private var targetView: View? = null
     private var triggerView: TextView? = null
     private var fpsView: TextView? = null
-    private var boostPadContainer: LinearLayout? = null
-    private var boostPadTouchView: View? = null
     private var panelContainer: LinearLayout? = null
 
     private var triangleParams: WindowManager.LayoutParams? = null
-    private var targetParams: WindowManager.LayoutParams? = null
     private var triggerParams: WindowManager.LayoutParams? = null
-    private var padParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
 
     private var triangleSizeDp = 48
     private var triggerSizeDp = 72
-    private var padSizeDp = 160
     private var targetSizeDp = 44
 
-    // إعدادات النقر المتكرر والماكرو
-    private var autoClickIntervalMs = 25L
+    private var autoClickIntervalMs = 60L
     private var autoClickAlpha = 0.85f
     private var macroCount = 10
 
-    private var holdingTrigger = false
+    private var isHolding = false
+    private var isDispatching = false
     private var isMacroRunning = false
     private var macroRemaining = 0
 
-    private var isGestureBusy = false
-    private var pendingClickRunnable: Runnable? = null
-
-    // إعدادات المحاور X و Y
-    private var xAxisValue = 5
-    private var yAxisValue = 10
-    private var boostPadEnabled = false
-
-    // حالة سحب الباد (لمنع الهنّج والتحكم الصحيح)
-    private var padTouching = false
-    private var padLastX = 0f
-    private var padLastY = 0f
-    private var padAimX = 0f
-    private var padAimY = 0f
-    private var padPendingDx = 0f
-    private var padPendingDy = 0f
-    private var activeStroke: StrokeDescription? = null
-    private var boostStrokeBusy = false
-    private var pendingBoostEnd = false
-    private var boostElapsedMs = 0L
-
-    // حالة لوحة التحكم والمثلث
     private var panelExpanded = false
     private var tapCount = 0
     private var lastTapTime = 0L
 
-    // FPS
     private var frameCount = 0
     private var lastFpsTime = 0L
 
     private lateinit var prefs: android.content.SharedPreferences
+
+    private val clickRunnable = object : Runnable {
+        override fun run() {
+            if (!isHolding) return
+            dispatchClickOnce {
+                if (isHolding) {
+                    mainHandler.postDelayed(this, autoClickIntervalMs.coerceAtLeast(30L))
+                }
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -110,7 +93,6 @@ class AutoClickService : AccessibilityService() {
         createTriangleOverlay()
         createTargetOverlay()
         createTriggerOverlay()
-        createBoostPadOverlay()
         createFpsOverlay()
         startFpsCounter()
     }
@@ -127,7 +109,7 @@ class AutoClickService : AccessibilityService() {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    // ================= المثلث المقلوب =================
+    // ============ المثلث المقلوب (ضغطتان للفتح) ============
     private fun createTriangleOverlay() {
         val size = dpToPx(triangleSizeDp)
         val view = object : View(this) {
@@ -195,9 +177,9 @@ class AutoClickService : AccessibilityService() {
                     MotionEvent.ACTION_UP -> {
                         if (!moved) {
                             val now = System.currentTimeMillis()
-                            if (now - lastTapTime < 600) tapCount++ else tapCount = 1
+                            if (now - lastTapTime < 500) tapCount++ else tapCount = 1
                             lastTapTime = now
-                            if (tapCount >= 3) {
+                            if (tapCount >= 2) {
                                 tapCount = 0
                                 togglePanel()
                             }
@@ -224,7 +206,7 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    // ================= علامة الهدف (مكان النقر) =================
+    // ============ علامة الهدف 🎯 ============
     private fun createTargetOverlay() {
         val size = dpToPx(targetSizeDp)
         val view = object : View(this) {
@@ -290,7 +272,6 @@ class AutoClickService : AccessibilityService() {
         })
 
         targetView = view
-        targetParams = params
         windowManager.addView(view, params)
     }
 
@@ -305,7 +286,7 @@ class AutoClickService : AccessibilityService() {
         return Pair(sw / 2f, sh / 2f)
     }
 
-    // ================= زر النقر المتكرر (اضغط باستمرار) =================
+    // ============ زر النقر 🔥 (اضغط باستمرار = نقر، ارفع = يوقف) ============
     private fun createTriggerOverlay() {
         val size = dpToPx(triggerSizeDp)
         val tv = TextView(this).apply {
@@ -350,16 +331,16 @@ class AutoClickService : AccessibilityService() {
                         downRawX = event.rawX
                         downRawY = event.rawY
                         moved = false
-                        startHoldingClick()
+                        startHolding()
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
-                        if (abs(dx) > 45f || abs(dy) > 45f) {
+                        if (abs(dx) > 40f || abs(dy) > 40f) {
                             if (!moved) {
                                 moved = true
-                                stopHoldingClick()
+                                stopHolding()
                             }
                             val (sw, sh) = screenSize()
                             params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - v.width))
@@ -369,7 +350,7 @@ class AutoClickService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        stopHoldingClick()
+                        stopHolding()
                         return true
                     }
                 }
@@ -399,67 +380,51 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    // ================= محرك النقرات المتسلسل (بدون كراش) =================
-    private fun dispatchSingleClick(durationMs: Long, onDone: () -> Unit) {
-        if (isGestureBusy) {
-            mainHandler.postDelayed({ dispatchSingleClick(durationMs, onDone) }, 10L)
-            return
-        }
-        isGestureBusy = true
+    // ============ محرك النقر الآمن ============
+    private fun dispatchClickOnce(onDone: () -> Unit) {
+        if (isDispatching) return
+        isDispatching = true
         val (cx, cy) = getTargetCenter()
         val path = Path().apply { moveTo(cx, cy) }
-        val stroke = StrokeDescription(path, 0L, durationMs.coerceAtLeast(1L))
+        val stroke = StrokeDescription(path, 0L, 15L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
-        val callback = object : GestureResultCallback() {
+        val cb = object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                isGestureBusy = false
+                isDispatching = false
                 onDone()
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                isGestureBusy = false
+                isDispatching = false
                 onDone()
             }
         }
 
         try {
-            dispatchGesture(gesture, callback, mainHandler)
+            dispatchGesture(gesture, cb, mainHandler)
         } catch (_: Exception) {
-            isGestureBusy = false
+            isDispatching = false
         }
     }
 
-    private fun startHoldingClick() {
-        if (holdingTrigger) return
-        holdingTrigger = true
+    private fun startHolding() {
+        if (isHolding) return
+        isHolding = true
         setTriggerVisual(true)
-        pendingClickRunnable?.let { mainHandler.removeCallbacks(it) }
-        fireAutoClickStep()
+        mainHandler.removeCallbacks(clickRunnable)
+        mainHandler.post(clickRunnable)
     }
 
-    private fun fireAutoClickStep() {
-        if (!holdingTrigger) return
-        dispatchSingleClick(1L) {
-            if (holdingTrigger) {
-                val r = Runnable { fireAutoClickStep() }
-                pendingClickRunnable = r
-                mainHandler.postDelayed(r, autoClickIntervalMs.coerceAtLeast(15L))
-            }
-        }
-    }
-
-    private fun stopHoldingClick() {
-        holdingTrigger = false
-        pendingClickRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingClickRunnable = null
+    private fun stopHolding() {
+        isHolding = false
+        mainHandler.removeCallbacks(clickRunnable)
         setTriggerVisual(false)
     }
 
-    // ================= الماكرو =================
+    // ============ الماكرو ============
     private fun runMacro() {
-        if (isMacroRunning) return
-        if (macroCount <= 0) return
-        stopHoldingClick()
+        if (isMacroRunning || macroCount <= 0) return
+        stopHolding()
         isMacroRunning = true
         macroRemaining = macroCount
         fireMacroStep()
@@ -471,257 +436,16 @@ class AutoClickService : AccessibilityService() {
             return
         }
         macroRemaining--
-        dispatchSingleClick(15L) {
+        dispatchClickOnce {
             if (isMacroRunning && macroRemaining > 0) {
-                mainHandler.postDelayed({ fireMacroStep() }, 20L)
+                mainHandler.postDelayed({ fireMacroStep() }, 30L)
             } else {
                 isMacroRunning = false
             }
         }
     }
 
-    // ================= باد مسرع المحاور X/Y =================
-    private fun createBoostPadOverlay() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 24f
-                setColor(Color.parseColor("#5500E5FF"))
-                setStroke(4, Color.parseColor("#00E5FF"))
-            }
-        }
-
-        val handle = TextView(this).apply {
-            text = "✥ مسرع X/Y"
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#9900E5FF"))
-            setPadding(8, 6, 8, 6)
-        }
-
-        val touchPad = object : View(this) {
-            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#22FFFFFF")
-                style = Paint.Style.FILL
-            }
-
-            override fun onDraw(canvas: Canvas) {
-                super.onDraw(canvas)
-                canvas.drawCircle(width / 2f, height / 2f, min(width, height) * 0.35f, paint)
-            }
-        }
-
-        touchPad.setOnTouchListener(object : View.OnTouchListener {
-            override fun onTouch(v: View?, event: MotionEvent?): Boolean {
-                if (event == null || v == null) return false
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        padTouching = true
-                        padLastX = event.rawX
-                        padLastY = event.rawY
-                        padPendingDx = 0f
-                        padPendingDy = 0f
-                        val (sw, sh) = screenSize()
-                        padAimX = sw / 2f
-                        padAimY = sh / 2f
-                        activeStroke = null
-                        boostStrokeBusy = false
-                        pendingBoostEnd = false
-                        boostElapsedMs = 0L
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (!boostPadEnabled) return true
-                        val dx = event.rawX - padLastX
-                        val dy = event.rawY - padLastY
-                        padLastX = event.rawX
-                        padLastY = event.rawY
-                        if (dx == 0f && dy == 0f) return true
-
-                        // مضاعفة الحركة حسب X و Y
-                        padPendingDx += dx * (xAxisValue * 0.5f)
-                        padPendingDy += dy * (yAxisValue * 0.5f)
-                        sendBoostStep()
-                        return true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        padTouching = false
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activeStroke != null) {
-                            if (boostStrokeBusy) {
-                                pendingBoostEnd = true
-                            } else {
-                                finishBoostStroke()
-                            }
-                        } else {
-                            activeStroke = null
-                        }
-                        return true
-                    }
-                }
-                return false
-            }
-        })
-
-        val padHeight = dpToPx(padSizeDp)
-        container.addView(handle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(26)))
-        container.addView(touchPad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, padHeight - dpToPx(26)))
-
-        val params = WindowManager.LayoutParams(
-            dpToPx(padSizeDp), dpToPx(padSizeDp),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            else
-                WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 700
-        }
-
-        // سحب الباد من المقبض العلوي
-        handle.setOnTouchListener(object : View.OnTouchListener {
-            private var initX = 0
-            private var initY = 0
-            private var downRawX = 0f
-            private var downRawY = 0f
-
-            override fun onTouch(v: View?, event: MotionEvent?): Boolean {
-                if (event == null || v == null) return false
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        initX = params.x
-                        initY = params.y
-                        downRawX = event.rawX
-                        downRawY = event.rawY
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX - downRawX
-                        val dy = event.rawY - downRawY
-                        val (sw, sh) = screenSize()
-                        params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - params.width))
-                        params.y = (initY + dy.toInt()).coerceIn(0, max(0, sh - params.height))
-                        windowManager.updateViewLayout(container, params)
-                        return true
-                    }
-                }
-                return false
-            }
-        })
-
-        boostPadContainer = container
-        boostPadTouchView = touchPad
-        padParams = params
-        container.visibility = View.GONE
-        windowManager.addView(container, params)
-    }
-
-    private fun updatePadSize(newDp: Int) {
-        padSizeDp = newDp
-        val size = dpToPx(newDp)
-        padParams?.let { p ->
-            p.width = size
-            p.height = size
-            boostPadContainer?.let { windowManager.updateViewLayout(it, p) }
-        }
-        boostPadTouchView?.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            size - dpToPx(26)
-        )
-    }
-
-    private fun sendBoostStep() {
-        if (!padTouching || !boostPadEnabled || boostStrokeBusy) return
-        if (abs(padPendingDx) < 0.5f && abs(padPendingDy) < 0.5f) return
-
-        val stepX = padPendingDx
-        val stepY = padPendingDy
-        padPendingDx = 0f
-        padPendingDy = 0f
-
-        val (sw, sh) = screenSize()
-        val newX = (padAimX + stepX).coerceIn(1f, sw - 1f)
-        val newY = (padAimY + stepY).coerceIn(1f, sh - 1f)
-        val path = Path().apply {
-            moveTo(padAimX, padAimY)
-            lineTo(newX, newY)
-        }
-        padAimX = newX
-        padAimY = newY
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val prev = activeStroke
-            val duration = 20L
-            val stroke = try {
-                if (prev == null) {
-                    boostElapsedMs = 0L
-                    StrokeDescription(path, 0L, duration, true)
-                } else {
-                    prev.continueStroke(path, boostElapsedMs, duration, true)
-                }
-            } catch (_: Exception) {
-                null
-            }
-
-            if (stroke == null) return
-
-            activeStroke = stroke
-            boostElapsedMs += duration
-            boostStrokeBusy = true
-
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            try {
-                dispatchGesture(gesture, object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        boostStrokeBusy = false
-                        if (pendingBoostEnd) {
-                            finishBoostStroke()
-                        } else if (padTouching) {
-                            sendBoostStep()
-                        }
-                    }
-
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        boostStrokeBusy = false
-                        activeStroke = null
-                    }
-                }, mainHandler)
-            } catch (_: Exception) {
-                boostStrokeBusy = false
-            }
-        } else {
-            val gesture = GestureDescription.Builder()
-                .addStroke(StrokeDescription(path, 0L, 20L))
-                .build()
-            try { dispatchGesture(gesture, null, null) } catch (_: Exception) {}
-        }
-    }
-
-    private fun finishBoostStroke() {
-        pendingBoostEnd = false
-        val prev = activeStroke ?: return
-        val endPath = Path().apply {
-            moveTo(padAimX, padAimY)
-            lineTo(padAimX, padAimY)
-        }
-        val endStroke = try {
-            prev.continueStroke(endPath, boostElapsedMs, 1L, false)
-        } catch (_: Exception) {
-            null
-        }
-        activeStroke = null
-        boostElapsedMs = 0L
-        if (endStroke != null) {
-            val gesture = GestureDescription.Builder().addStroke(endStroke).build()
-            try { dispatchGesture(gesture, null, null) } catch (_: Exception) {}
-        }
-    }
-
-    // ================= عداد FPS =================
+    // ============ FPS ============
     private fun createFpsOverlay() {
         val tv = TextView(this).apply {
             text = "FPS: --"
@@ -766,7 +490,7 @@ class AutoClickService : AccessibilityService() {
         })
     }
 
-    // ================= لوحة التحكم (قابلة للسحب والتمرير) =================
+    // ============ لوحة التحكم ============
     private fun togglePanel() {
         if (panelExpanded) closePanel() else openPanel()
     }
@@ -878,7 +602,7 @@ class AutoClickService : AccessibilityService() {
             content.addView(sb)
         }
 
-        addLabel("💡 اضغط باستمرار على زر 🔥 للنقر المتكرر، وارفع إصبعك للإيقاف")
+        addLabel("اضغط باستمرار على 🔥 للنقر، وارفع إصبعك للإيقاف الفوري")
 
         val speedLabel = TextView(this).apply {
             text = "سرعة النقر: $autoClickIntervalMs ms"
@@ -887,8 +611,8 @@ class AutoClickService : AccessibilityService() {
             setPadding(0, 10, 0, 4)
         }
         content.addView(speedLabel)
-        addSeekBar(285, (autoClickIntervalMs - 15).toInt().coerceIn(0, 285)) { progress ->
-            autoClickIntervalMs = (progress + 15).toLong()
+        addSeekBar(470, (autoClickIntervalMs - 30).toInt().coerceIn(0, 470)) { progress ->
+            autoClickIntervalMs = (progress + 30).toLong()
             speedLabel.text = "سرعة النقر: $autoClickIntervalMs ms"
         }
 
@@ -899,9 +623,9 @@ class AutoClickService : AccessibilityService() {
             setPadding(0, 10, 0, 4)
         }
         content.addView(alphaLabel)
-        addSeekBar(100, (autoClickAlpha * 100).toInt().coerceIn(10, 100)) { progress ->
-            autoClickAlpha = progress.coerceAtLeast(10) / 100f
-            alphaLabel.text = "الشفافية: ${progress.coerceAtLeast(10)}%"
+        addSeekBar(100, (autoClickAlpha * 100).toInt().coerceIn(20, 100)) { progress ->
+            autoClickAlpha = progress.coerceAtLeast(20) / 100f
+            alphaLabel.text = "الشفافية: ${progress.coerceAtLeast(20)}%"
             targetView?.alpha = autoClickAlpha
             triggerView?.alpha = autoClickAlpha
         }
@@ -951,55 +675,6 @@ class AutoClickService : AccessibilityService() {
         }
         btnMacro.setOnClickListener { runMacro() }
         content.addView(btnMacro)
-
-        val btnBoostPad = Button(this).apply {
-            text = if (boostPadEnabled) "إيقاف مسرع المحاور X/Y" else "تفعيل مسرع المحاور X/Y"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#00E5FF"))
-        }
-        btnBoostPad.setOnClickListener {
-            boostPadEnabled = !boostPadEnabled
-            boostPadContainer?.visibility = if (boostPadEnabled) View.VISIBLE else View.GONE
-            btnBoostPad.text = if (boostPadEnabled) "إيقاف مسرع المحاور X/Y" else "تفعيل مسرع المحاور X/Y"
-        }
-        content.addView(btnBoostPad)
-
-        val padSizeLabel = TextView(this).apply {
-            text = "حجم مسرع المحاور: $padSizeDp dp"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(0, 10, 0, 4)
-        }
-        content.addView(padSizeLabel)
-        addSeekBar(140, (padSizeDp - 100).coerceIn(0, 140)) { progress ->
-            val newSize = progress + 100
-            padSizeLabel.text = "حجم مسرع المحاور: $newSize dp"
-            updatePadSize(newSize)
-        }
-
-        val xLabel = TextView(this).apply {
-            text = "المحور العرضي X: $xAxisValue"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(0, 10, 0, 4)
-        }
-        content.addView(xLabel)
-        addSeekBar(19, (xAxisValue - 1).coerceIn(0, 19)) { progress ->
-            xAxisValue = progress + 1
-            xLabel.text = "المحور العرضي X: $xAxisValue"
-        }
-
-        val yLabel = TextView(this).apply {
-            text = "المحور الطولي Y: $yAxisValue"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(0, 10, 0, 4)
-        }
-        content.addView(yLabel)
-        addSeekBar(19, (yAxisValue - 1).coerceIn(0, 19)) { progress ->
-            yAxisValue = progress + 1
-            yLabel.text = "المحور الطولي Y: $yAxisValue"
-        }
 
         val btnClean = Button(this).apply {
             text = "تنظيف الخلفية والتعزيز"
@@ -1057,14 +732,13 @@ class AutoClickService : AccessibilityService() {
     }
 
     private fun stopServiceAndOverlays() {
-        holdingTrigger = false
+        isHolding = false
         isMacroRunning = false
-        pendingClickRunnable?.let { mainHandler.removeCallbacks(it) }
+        mainHandler.removeCallbacks(clickRunnable)
         closePanel()
         try { triangleView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { targetView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { triggerView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
-        try { boostPadContainer?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { fpsView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             disableSelf()
@@ -1075,14 +749,13 @@ class AutoClickService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
-        holdingTrigger = false
+        isHolding = false
         isMacroRunning = false
-        pendingClickRunnable?.let { mainHandler.removeCallbacks(it) }
+        mainHandler.removeCallbacks(clickRunnable)
         closePanel()
         try { triangleView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { targetView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { triggerView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
-        try { boostPadContainer?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { fpsView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
     }
 }
