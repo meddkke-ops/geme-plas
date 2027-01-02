@@ -89,7 +89,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             textSize = 18f
             gravity = Gravity.CENTER
-            singleLine = true
+            isSingleLine = true
             background = roundedBg(Color.parseColor("#162032"), 16f, Color.parseColor("#00E5FF"))
             setPadding(24, 24, 24, 24)
         }
