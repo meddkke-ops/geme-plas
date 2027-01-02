@@ -18,7 +18,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -60,7 +59,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // ============ شاشة التفعيل (الميزة 6) ============
     private fun showActivationUI() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -135,7 +133,6 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    // ============ الواجهة الرئيسية ============
     private fun showMainUI() {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#0A0F1C"))
@@ -163,7 +160,6 @@ class MainActivity : Activity() {
             setPadding(0, 8, 0, 24)
         }
 
-        // كارت حالة الجهاز
         val statsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(Color.parseColor("#111A2C"), 20f, Color.parseColor("#1E2A44"))
@@ -193,7 +189,6 @@ class MainActivity : Activity() {
         statsCard.addView(cpuText)
         statsCard.addView(netText)
 
-        // أزرار التشغيل
         val btnBoost = createNeonButton("⚡ تعزيز وتنظيف الخلفية", "#00E5FF", "#0A0F1C")
         btnBoost.setOnClickListener {
             val msg = boostNative()
@@ -232,7 +227,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // كارت DPI (الميزة 4)
         val dpiCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(Color.parseColor("#111A2C"), 20f, Color.parseColor("#1E2A44"))
@@ -267,7 +261,6 @@ class MainActivity : Activity() {
         dpiCard.addView(dpiSeek)
         dpiCard.addView(btnApplyDpi)
 
-        // كارت المحورين X و Y (الميزة 8)
         val axisCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(Color.parseColor("#111A2C"), 20f, Color.parseColor("#1E2A44"))
