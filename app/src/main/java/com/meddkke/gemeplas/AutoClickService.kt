@@ -56,6 +56,10 @@ class AutoClickService : AccessibilityService() {
     private var isDispatching = false
     private var dispatchToken = 0
 
+    private var physicalTouchDeviceId = -1
+    private var triggerPointerId = -1
+    private var triggerTouchActive = false
+
     private var pendingHoldRunnable: Runnable? = null
     private var holdLoopRunnable: Runnable? = null
 
@@ -85,6 +89,22 @@ class AutoClickService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
+
+    // ✅ التوقيع الصحيح (بدون ?) موجود في SDK 34
+    override fun onMotionEvent(event: MotionEvent) {
+        if (!isHolding) return
+        if (event.deviceId != physicalTouchDeviceId) return
+        if (triggerPointerId < 0) return
+
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            val idx = event.actionIndex
+            val pid = event.getPointerId(idx)
+            if (pid == triggerPointerId) {
+                stopHolding()
+            }
+        }
+    }
 
     private fun screenSize(): Pair<Int, Int> {
         val dm = resources.displayMetrics
@@ -348,6 +368,9 @@ class AutoClickService : AccessibilityService() {
                         downRawX = event.rawX
                         downRawY = event.rawY
                         moved = false
+                        physicalTouchDeviceId = event.deviceId
+                        triggerPointerId = event.getPointerId(0)
+                        triggerTouchActive = true
                         scheduleHoldStart()
                         return true
                     }
@@ -368,13 +391,17 @@ class AutoClickService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
+                        triggerTouchActive = false
                         cancelPendingHold()
                         if (isHolding) stopHolding()
                         return true
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        // لا نوقف إذا كنا لسا نضغط فعلياً (سيأتي UP الحقيقي عبر onMotionEvent)
+                        if (isHolding) {
+                            return true
+                        }
                         cancelPendingHold()
-                        if (isHolding) stopHolding()
                         return true
                     }
                 }
@@ -467,7 +494,10 @@ class AutoClickService : AccessibilityService() {
         val loop = object : Runnable {
             override fun run() {
                 if (!isHolding) return
-                if (isDispatching) return
+                if (isDispatching) {
+                    mainHandler.postDelayed(this, 5L)
+                    return
+                }
                 dispatchClickOnce {
                     if (isHolding) {
                         mainHandler.postDelayed(this, clickIntervalMs.coerceAtLeast(20L))
@@ -489,6 +519,8 @@ class AutoClickService : AccessibilityService() {
         isDispatching = false
         setTriggerState(false)
         setTargetTouchable(true)
+        triggerPointerId = -1
+        triggerTouchActive = false
     }
 
     // ============ لوحة التحكم ============
