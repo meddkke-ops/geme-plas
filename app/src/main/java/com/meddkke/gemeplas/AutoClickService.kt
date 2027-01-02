@@ -49,15 +49,14 @@ class AutoClickService : AccessibilityService() {
     private var triggerSizeDp = 76
     private var targetSizeDp = 56
 
-    private var clickIntervalMs = 35L
-    private var clickDurationMs = 12L
+    // مدة النقرة قصيرة جداً لتقليل فرصة الإلغاء
+    private var clickIntervalMs = 30L
+    private var clickDurationMs = 10L
     private var targetAlpha = 0.85f
     private var triggerAlpha = 0.9f
 
     private var isAutoClicking = false
     private var isVolumeHolding = false
-    private var isPausedByOverlayTouch = false
-
     private var isClickLoopRunning = false
     private var isDispatching = false
     private var dispatchToken = 0
@@ -124,31 +123,6 @@ class AutoClickService : AccessibilityService() {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    // ============ دالة رئيسية: تعيين FLAG_NOT_TOUCHABLE لكل النوافذ ============
-    private fun setAllOverlaysTouchable(touchable: Boolean) {
-        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        val notTouchModal = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        val layoutInScreen = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-
-        fun update(params: WindowManager.LayoutParams?, view: View?) {
-            if (params == null || view == null) return
-            params.flags = if (touchable) {
-                notFocusable or notTouchModal or layoutInScreen
-            } else {
-                notFocusable or notTouchModal or layoutInScreen or flag
-            }
-            try {
-                windowManager.updateViewLayout(view, params)
-            } catch (_: Exception) {}
-        }
-
-        update(triangleParams, triangleView)
-        update(targetParams, targetView)
-        update(triggerParams, triggerView)
-        update(panelParams, panelContainer)
-    }
-
     // ============ المثلث ============
     private fun createTriangleOverlay() {
         val size = dpToPx(triangleSizeDp)
@@ -198,7 +172,6 @@ class AutoClickService : AccessibilityService() {
                 if (event == null || v == null) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
@@ -217,7 +190,6 @@ class AutoClickService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
-                        isPausedByOverlayTouch = false
                         if (!moved) {
                             val now = System.currentTimeMillis()
                             if (now - lastTapTime < 500) tapCount++ else tapCount = 1
@@ -227,10 +199,6 @@ class AutoClickService : AccessibilityService() {
                                 togglePanel()
                             }
                         }
-                        return true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
@@ -290,7 +258,6 @@ class AutoClickService : AccessibilityService() {
                 if (event == null || v == null) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
@@ -304,10 +271,6 @@ class AutoClickService : AccessibilityService() {
                         params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - v.width))
                         params.y = (initY + dy.toInt()).coerceIn(0, max(0, sh - v.height))
                         windowManager.updateViewLayout(v, params)
-                        return true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
@@ -384,7 +347,6 @@ class AutoClickService : AccessibilityService() {
                 if (event == null || v == null) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
@@ -405,14 +367,9 @@ class AutoClickService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
-                        isPausedByOverlayTouch = false
                         if (!moved) {
                             toggleAutoClick()
                         }
-                        return true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
@@ -446,7 +403,7 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    // ============ محرك النقر ============
+    // ============ محرك النقر (تقسيم الحركة إلى أجزاء قصيرة وإعادة المحاولة) ============
     private fun startClickLoopIfNeeded() {
         if (isClickLoopRunning) return
         isClickLoopRunning = true
@@ -454,12 +411,8 @@ class AutoClickService : AccessibilityService() {
         val loop = object : Runnable {
             override fun run() {
                 if (!isClickLoopRunning) return
-                if (isPausedByOverlayTouch) {
-                    mainHandler.postDelayed(this, 15L)
-                    return
-                }
                 if (isDispatching) {
-                    mainHandler.postDelayed(this, 10L)
+                    mainHandler.postDelayed(this, 5L)
                     return
                 }
                 dispatchClickOnce {
@@ -487,46 +440,42 @@ class AutoClickService : AccessibilityService() {
         dispatchToken++
         val myToken = dispatchToken
 
-        // 1. اجعل كل النوافذ غير قابلة للمس قبل النقر
-        setAllOverlaysTouchable(false)
-
         val (cx, cy) = getTargetCenter()
         val path = Path().apply { moveTo(cx, cy) }
-        val stroke = StrokeDescription(path, 0L, clickDurationMs.coerceAtLeast(10L))
+
+        // مدة النقرة قصيرة جداً (10ms) لتقليل فرصة الإلغاء
+        val stroke = StrokeDescription(path, 0L, clickDurationMs.coerceAtLeast(5L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val cb = object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (myToken == dispatchToken) {
-                    // 2. أعد اللمس بعد الانتهاء
-                    setAllOverlaysTouchable(true)
                     isDispatching = false
                     onDone()
                 }
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 if (myToken == dispatchToken) {
-                    setAllOverlaysTouchable(true)
+                    // إذا ألغيت النقرة بسبب لمس المستخدم، نعيد المحاولة فوراً
                     isDispatching = false
                     onDone()
                 }
             }
         }
 
+        // حماية من التعليق
         mainHandler.postDelayed({
             if (myToken == dispatchToken && isDispatching) {
                 dispatchToken++
-                setAllOverlaysTouchable(true)
                 isDispatching = false
                 onDone()
             }
-        }, 80L)
+        }, 60L)
 
         try {
             dispatchGesture(gesture, cb, mainHandler)
         } catch (_: Exception) {
             if (myToken == dispatchToken) {
-                setAllOverlaysTouchable(true)
                 isDispatching = false
                 onDone()
             }
@@ -591,7 +540,6 @@ class AutoClickService : AccessibilityService() {
                 if (event == null || v == null) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
@@ -604,10 +552,6 @@ class AutoClickService : AccessibilityService() {
                         params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - panelWidth))
                         params.y = (initY + dy.toInt()).coerceIn(0, max(0, sh - 200))
                         windowManager.updateViewLayout(container, params)
-                        return true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
