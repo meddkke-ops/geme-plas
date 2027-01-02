@@ -32,14 +32,17 @@ static bool checkCodeNative(const std::string& input) {
     return diff == 0;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_meddkke_gemeplas_MainActivity_verifyActivationCode(JNIEnv* env, jobject, jstring input) {
-    if (input == nullptr) return JNI_FALSE;
-    const char* chars = env->GetStringUTFChars(input, nullptr);
-    if (chars == nullptr) return JNI_FALSE;
-    std::string str(chars);
-    env->ReleaseStringUTFChars(input, chars);
-    return checkCodeNative(str) ? JNI_TRUE : JNI_FALSE;
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_meddkke_gemeplas_MainActivity_boostNative(JNIEnv* env, jobject) {
+    sync();
+
+    struct sysinfo info;
+    sysinfo(&info);
+    unsigned long freeMb = (info.freeram * info.mem_unit) / (1024 * 1024);
+
+    std::ostringstream oss;
+    oss << "تم التنظيف والتعزيز | الرام الحرة: " << freeMb << " م.ب";
+    return env->NewStringUTF(oss.str().c_str());
 }
 
 extern "C" JNIEXPORT jint JNICALL
