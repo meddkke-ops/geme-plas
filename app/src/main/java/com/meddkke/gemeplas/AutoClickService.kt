@@ -97,8 +97,8 @@ class AutoClickService : AccessibilityService() {
     override fun onInterrupt() {}
 
     // تتبع اللمس الفيزيائي للإصبع اللي ضاغط على زر التشغيل (حتى بعد إلغاء ACTION_CANCEL)
-    override fun onMotionEvent(event: MotionEvent?) {
-        if (event == null || !isHolding) return
+    override fun onMotionEvent(event: MotionEvent) {
+        if (!isHolding) return
         if (event.deviceId != physicalTouchDeviceId) return
         if (triggerPointerId < 0) return
 
