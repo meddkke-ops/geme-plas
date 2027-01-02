@@ -373,7 +373,8 @@ class AutoClickService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_CANCEL -> {
-                        // مع FLAG_SPLIT_TOUCH لا يجب أن يتلغى اللمس، لكن للأمان
+                        cancelPendingHold()
+                        if (isHolding) stopHolding()
                         return true
                     }
                 }
@@ -439,7 +440,6 @@ class AutoClickService : AccessibilityService() {
             }
         }
 
-        // حماية من التعليق إذا لم يصل رد
         mainHandler.postDelayed({
             if (myToken == dispatchToken && isDispatching) {
                 dispatchToken++
@@ -683,7 +683,6 @@ class AutoClickService : AccessibilityService() {
             }
         }
 
-        // تحريك دقيق للهدف 🎯
         addLabel("تحريك دقيق للهدف 🎯 (بكسل):")
         val targetPosLabel = TextView(this).apply {
             val p = targetParams
