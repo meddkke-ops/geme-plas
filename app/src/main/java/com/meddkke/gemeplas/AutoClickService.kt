@@ -49,9 +49,9 @@ class AutoClickService : AccessibilityService() {
     private var triggerSizeDp = 76
     private var targetSizeDp = 56
 
-    // مدة النقرة قصيرة جداً لتقليل فرصة الإلغاء
-    private var clickIntervalMs = 30L
-    private var clickDurationMs = 10L
+    // قيم سريعة جداً لأفضل أداء بدون روت
+    private var clickIntervalMs = 15L
+    private var clickDurationMs = 5L
     private var targetAlpha = 0.85f
     private var triggerAlpha = 0.9f
 
@@ -403,7 +403,7 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    // ============ محرك النقر (تقسيم الحركة إلى أجزاء قصيرة وإعادة المحاولة) ============
+    // ============ محرك النقر الآمن والسريع ============
     private fun startClickLoopIfNeeded() {
         if (isClickLoopRunning) return
         isClickLoopRunning = true
@@ -417,7 +417,7 @@ class AutoClickService : AccessibilityService() {
                 }
                 dispatchClickOnce {
                     if (isClickLoopRunning) {
-                        mainHandler.postDelayed(this, clickIntervalMs.coerceAtLeast(20L))
+                        mainHandler.postDelayed(this, clickIntervalMs.coerceAtLeast(10L))
                     }
                 }
             }
@@ -442,9 +442,7 @@ class AutoClickService : AccessibilityService() {
 
         val (cx, cy) = getTargetCenter()
         val path = Path().apply { moveTo(cx, cy) }
-
-        // مدة النقرة قصيرة جداً (10ms) لتقليل فرصة الإلغاء
-        val stroke = StrokeDescription(path, 0L, clickDurationMs.coerceAtLeast(5L))
+        val stroke = StrokeDescription(path, 0L, clickDurationMs.coerceAtLeast(3L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val cb = object : GestureResultCallback() {
@@ -456,21 +454,19 @@ class AutoClickService : AccessibilityService() {
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 if (myToken == dispatchToken) {
-                    // إذا ألغيت النقرة بسبب لمس المستخدم، نعيد المحاولة فوراً
                     isDispatching = false
-                    onDone()
+                    mainHandler.post { onDone() }
                 }
             }
         }
 
-        // حماية من التعليق
         mainHandler.postDelayed({
             if (myToken == dispatchToken && isDispatching) {
                 dispatchToken++
                 isDispatching = false
                 onDone()
             }
-        }, 60L)
+        }, 40L)
 
         try {
             dispatchGesture(gesture, cb, mainHandler)
@@ -595,7 +591,7 @@ class AutoClickService : AccessibilityService() {
             content.addView(sb)
         }
 
-        addLabel("التشغيل: كبسة على 🔥 (تشغيل/إيقاف) أو استمر بالضغط على زر خفض الصوت 📱")
+        addLabel("التشغيل: كبسة على 🔥 أو استمر بالضغط على زر خفض الصوت 📱")
 
         val speedLabel = TextView(this).apply {
             text = "سرعة النقر: $clickIntervalMs ms"
@@ -604,8 +600,8 @@ class AutoClickService : AccessibilityService() {
             setPadding(0, 10, 0, 4)
         }
         content.addView(speedLabel)
-        addSeekBar(180, (clickIntervalMs - 20).toInt().coerceIn(0, 180)) { progress ->
-            clickIntervalMs = (progress + 20).toLong()
+        addSeekBar(180, (clickIntervalMs - 10).toInt().coerceIn(0, 180)) { progress ->
+            clickIntervalMs = (progress + 10).toLong()
             speedLabel.text = "سرعة النقر: $clickIntervalMs ms"
         }
 
