@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -26,7 +27,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -46,14 +46,22 @@ class AutoClickService : AccessibilityService() {
 
     private var triangleSizeDp = 48
     private var triggerSizeDp = 76
-    private var targetSizeDp = 64
+    private var targetSizeDp = 56
 
-    private var clickIntervalMs = 50L
+    private var clickIntervalMs = 40L
+    private var clickDurationMs = 25L
     private var targetAlpha = 0.85f
     private var triggerAlpha = 0.9f
 
     private var isHolding = false
     private var isDispatching = false
+    private var dispatchToken = 0
+
+    private var physicalTouchDeviceId = -1
+    private var triggerPointerId = -1
+
+    private var pendingHoldRunnable: Runnable? = null
+    private var holdLoopRunnable: Runnable? = null
 
     private var panelExpanded = false
     private var tapCount = 0
@@ -61,38 +69,48 @@ class AutoClickService : AccessibilityService() {
 
     private lateinit var prefs: android.content.SharedPreferences
 
-    private val clickRunnable = object : Runnable {
-        override fun run() {
-            if (!isHolding) return
-            dispatchClickOnce {
-                if (isHolding) {
-                    mainHandler.postDelayed(this, clickIntervalMs.coerceAtLeast(25L))
-                }
-            }
-        }
-    }
-
     override fun onServiceConnected() {
         super.onServiceConnected()
         prefs = getSharedPreferences("game_plus_prefs", Context.MODE_PRIVATE)
 
         val activated = prefs.getBoolean("is_activated", false)
         if (!activated) {
-            Toast.makeText(this, "التطبيق غير مفعل", Toast.LENGTH_SHORT).show()
             stopSelf()
             return
         }
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        Toast.makeText(this, "خدمة النقر متصلة ✓", Toast.LENGTH_SHORT).show()
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                setMotionEventSources(InputDevice.SOURCE_TOUCHSCREEN)
+            } catch (_: Exception) {}
+        }
 
         createTriangleOverlay()
         createTargetOverlay()
         createTriggerOverlay()
+        Toast.makeText(this, "خدمة النقر جاهزة ✓", Toast.LENGTH_SHORT).show()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
+
+    // تتبع اللمس الفيزيائي للإصبع اللي ضاغط على زر التشغيل (حتى بعد إلغاء ACTION_CANCEL)
+    override fun onMotionEvent(event: MotionEvent?) {
+        if (event == null || !isHolding) return
+        if (event.deviceId != physicalTouchDeviceId) return
+        if (triggerPointerId < 0) return
+
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            val idx = event.actionIndex
+            val pid = event.getPointerId(idx)
+            if (pid == triggerPointerId) {
+                stopHolding()
+            }
+        }
+    }
 
     private fun screenSize(): Pair<Int, Int> {
         val dm = resources.displayMetrics
@@ -162,7 +180,7 @@ class AutoClickService : AccessibilityService() {
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
-                        if (abs(dx) > 12f || abs(dy) > 12f) moved = true
+                        if (abs(dx) > 10f || abs(dy) > 10f) moved = true
                         val (sw, sh) = screenSize()
                         params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - v.width))
                         params.y = (initY + dy.toInt()).coerceIn(0, max(0, sh - v.height))
@@ -191,13 +209,13 @@ class AutoClickService : AccessibilityService() {
         windowManager.addView(view, params)
     }
 
-    // ============ علامة التنفيذ 🎯 (المركز يمرر النقر للعبة، الحلقة للسحب) ============
+    // ============ علامة التنفيذ 🎯 (قابلة للسحب وقت الخمول، وغير قابلة للمس وقت النقر) ============
     private fun createTargetOverlay() {
         val size = dpToPx(targetSizeDp)
         val view = object : View(this) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#FF4081")
-                strokeWidth = 4f
+                strokeWidth = 5f
                 style = Paint.Style.STROKE
             }
 
@@ -205,7 +223,7 @@ class AutoClickService : AccessibilityService() {
                 super.onDraw(canvas)
                 val cx = width / 2f
                 val cy = height / 2f
-                canvas.drawCircle(cx, cy, width * 0.36f, paint)
+                canvas.drawCircle(cx, cy, width * 0.38f, paint)
                 canvas.drawLine(cx - width * 0.22f, cy, cx + width * 0.22f, cy, paint)
                 canvas.drawLine(cx, cy - width * 0.22f, cx, cy + width * 0.22f, paint)
             }
@@ -223,8 +241,8 @@ class AutoClickService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 350
-            y = 320
+            x = 320
+            y = 300
             alpha = targetAlpha
         }
 
@@ -236,16 +254,7 @@ class AutoClickService : AccessibilityService() {
 
             override fun onTouch(v: View?, event: MotionEvent?): Boolean {
                 if (event == null || v == null) return false
-
-                val cx = v.width / 2f
-                val cy = v.height / 2f
-                val dist = hypot(event.x - cx, event.y - cy)
-
-                // إذا اللمسة بالمركز تماماً: لا نستهلكها، تنتقل للعبة
-                if (event.action == MotionEvent.ACTION_DOWN && dist < v.width * 0.28f) {
-                    return false
-                }
-
+                if (isHolding) return false
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         initX = params.x
@@ -263,7 +272,6 @@ class AutoClickService : AccessibilityService() {
                         windowManager.updateViewLayout(v, params)
                         return true
                     }
-                    MotionEvent.ACTION_UP -> return true
                 }
                 return false
             }
@@ -272,6 +280,35 @@ class AutoClickService : AccessibilityService() {
         targetView = view
         targetParams = params
         windowManager.addView(view, params)
+    }
+
+    private fun setTargetTouchable(touchable: Boolean) {
+        val p = targetParams ?: return
+        val v = targetView ?: return
+        p.flags = if (touchable) {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        try {
+            windowManager.updateViewLayout(v, p)
+        } catch (_: Exception) {}
+    }
+
+    private fun moveTargetBy(dx: Int, dy: Int) {
+        val p = targetParams ?: return
+        val v = targetView ?: return
+        val (sw, sh) = screenSize()
+        p.x = (p.x + dx).coerceIn(0, max(0, sw - v.width))
+        p.y = (p.y + dy).coerceIn(0, max(0, sh - v.height))
+        try {
+            windowManager.updateViewLayout(v, p)
+        } catch (_: Exception) {}
     }
 
     private fun getTargetCenter(): Pair<Float, Float> {
@@ -285,7 +322,7 @@ class AutoClickService : AccessibilityService() {
         return Pair(sw / 2f, sh / 2f)
     }
 
-    // ============ زر التشغيل 🔥 (اضغط باستمرار للنقر، ارفع إصبعك يوقف فوراً) ============
+    // ============ زر التشغيل 🔥 (اضغط باستمرار = نقر، ارفع إصبعك = يوقف فوراً) ============
     private fun createTriggerOverlay() {
         val size = dpToPx(triggerSizeDp)
         val tv = TextView(this).apply {
@@ -332,16 +369,19 @@ class AutoClickService : AccessibilityService() {
                         downRawX = event.rawX
                         downRawY = event.rawY
                         moved = false
-                        startHolding()
+                        physicalTouchDeviceId = event.deviceId
+                        triggerPointerId = event.getPointerId(0)
+                        scheduleHoldStart()
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
-                        if (abs(dx) > 35f || abs(dy) > 35f) {
+                        if (abs(dx) > 14f || abs(dy) > 14f) {
                             if (!moved) {
                                 moved = true
-                                stopHolding()
+                                cancelPendingHold()
+                                if (isHolding) stopHolding()
                             }
                             val (sw, sh) = screenSize()
                             params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - v.width))
@@ -350,8 +390,19 @@ class AutoClickService : AccessibilityService() {
                         }
                         return true
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        stopHolding()
+                    MotionEvent.ACTION_UP -> {
+                        cancelPendingHold()
+                        if (isHolding) {
+                            stopHolding()
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        // إذا صار إلغاء بسبب dispatchGesture، لا نوقف إذا كنا نضغط فعلاً
+                        if (isHolding) {
+                            return true
+                        }
+                        cancelPendingHold()
                         return true
                     }
                 }
@@ -364,6 +415,22 @@ class AutoClickService : AccessibilityService() {
         windowManager.addView(tv, params)
     }
 
+    private fun scheduleHoldStart() {
+        cancelPendingHold()
+        val r = Runnable {
+            if (!isHolding) {
+                startHolding()
+            }
+        }
+        pendingHoldRunnable = r
+        mainHandler.postDelayed(r, 120L)
+    }
+
+    private fun cancelPendingHold() {
+        pendingHoldRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingHoldRunnable = null
+    }
+
     private fun setTriggerState(active: Boolean) {
         triggerView?.text = if (active) "■" else "🔥"
         triggerView?.background = GradientDrawable().apply {
@@ -372,34 +439,52 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    // ============ محرك النقر الآمن (بدون تجميد) ============
+    // ============ محرك النقر الآمن والسريع ============
     private fun dispatchClickOnce(onDone: () -> Unit) {
         if (isDispatching) {
-            mainHandler.postDelayed({ dispatchClickOnce(onDone) }, 5L)
+            onDone()
             return
         }
         isDispatching = true
+        dispatchToken++
+        val myToken = dispatchToken
 
         val (cx, cy) = getTargetCenter()
         val path = Path().apply { moveTo(cx, cy) }
-        val stroke = StrokeDescription(path, 0L, 10L) // 10ms نقرة سريعة لكن مسجلة
+        val stroke = StrokeDescription(path, 0L, clickDurationMs.coerceAtLeast(15L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val cb = object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                isDispatching = false
-                onDone()
+                if (myToken == dispatchToken) {
+                    isDispatching = false
+                    onDone()
+                }
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (myToken == dispatchToken) {
+                    isDispatching = false
+                    onDone()
+                }
+            }
+        }
+
+        // حماية من تعليق النظام إذا ما وصل رد
+        mainHandler.postDelayed({
+            if (myToken == dispatchToken && isDispatching) {
+                dispatchToken++
                 isDispatching = false
                 onDone()
             }
-        }
+        }, 120L)
 
         try {
             dispatchGesture(gesture, cb, mainHandler)
         } catch (_: Exception) {
-            isDispatching = false
+            if (myToken == dispatchToken) {
+                isDispatching = false
+                onDone()
+            }
         }
     }
 
@@ -407,17 +492,36 @@ class AutoClickService : AccessibilityService() {
         if (isHolding) return
         isHolding = true
         setTriggerState(true)
-        mainHandler.removeCallbacks(clickRunnable)
-        mainHandler.post(clickRunnable)
+        setTargetTouchable(false) // مهم جداً: النقر يمر للعبة
+
+        val loop = object : Runnable {
+            override fun run() {
+                if (!isHolding) return
+                dispatchClickOnce {
+                    if (isHolding) {
+                        mainHandler.postDelayed(this, clickIntervalMs.coerceAtLeast(20L))
+                    }
+                }
+            }
+        }
+        holdLoopRunnable = loop
+        mainHandler.post(loop)
     }
 
     private fun stopHolding() {
+        if (!isHolding) return
         isHolding = false
-        mainHandler.removeCallbacks(clickRunnable)
+        cancelPendingHold()
+        holdLoopRunnable?.let { mainHandler.removeCallbacks(it) }
+        holdLoopRunnable = null
+        dispatchToken++
+        isDispatching = false
         setTriggerState(false)
+        setTargetTouchable(true)
+        triggerPointerId = -1
     }
 
-    // ============ لوحة التحكم (ضغطتان على المثلث) ============
+    // ============ لوحة التحكم ============
     private fun togglePanel() {
         if (panelExpanded) closePanel() else openPanel()
     }
@@ -427,7 +531,7 @@ class AutoClickService : AccessibilityService() {
         panelExpanded = true
 
         val (sw, sh) = screenSize()
-        val panelWidth = min((sw * 0.86f).toInt(), dpToPx(330))
+        val panelWidth = min((sw * 0.86f).toInt(), dpToPx(340))
         val scrollHeight = (sh * 0.65f).toInt()
 
         val container = LinearLayout(this).apply {
@@ -530,7 +634,7 @@ class AutoClickService : AccessibilityService() {
             content.addView(sb)
         }
 
-        addLabel("اضغط باستمرار على 🔥 للنقر السريع، وارفع إصبعك للإيقاف الفوري")
+        addLabel("اضغط باستمرار على 🔥 للنقر السريع، وارفع إصبعك للإيقاف الفوري. اسحب 🎯 و 🔥 لأي مكان.")
 
         val speedLabel = TextView(this).apply {
             text = "سرعة النقر: $clickIntervalMs ms"
@@ -539,8 +643,8 @@ class AutoClickService : AccessibilityService() {
             setPadding(0, 10, 0, 4)
         }
         content.addView(speedLabel)
-        addSeekBar(175, (clickIntervalMs - 25).toInt().coerceIn(0, 175)) { progress ->
-            clickIntervalMs = (progress + 25).toLong()
+        addSeekBar(180, (clickIntervalMs - 20).toInt().coerceIn(0, 180)) { progress ->
+            clickIntervalMs = (progress + 20).toLong()
             speedLabel.text = "سرعة النقر: $clickIntervalMs ms"
         }
 
@@ -608,13 +712,84 @@ class AutoClickService : AccessibilityService() {
             }
         }
 
+        // تحريك دقيق للهدف 🎯
+        addLabel("تحريك دقيق للهدف 🎯 (بكسل):")
+        val targetPosLabel = TextView(this).apply {
+            val p = targetParams
+            text = "X: ${p?.x ?: 0} | Y: ${p?.y ?: 0}"
+            setTextColor(Color.parseColor("#FFE082"))
+            textSize = 13f
+        }
+        content.addView(targetPosLabel)
+
+        fun updatePosLabel() {
+            val p = targetParams
+            targetPosLabel.text = "X: ${p?.x ?: 0} | Y: ${p?.y ?: 0}"
+        }
+
+        val nudgeRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun addNudge(btnText: String, dx: Int, dy: Int) {
+            val b = Button(this).apply {
+                text = btnText
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#37474F"))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = 4
+                }
+                setOnClickListener {
+                    moveTargetBy(dx, dy)
+                    updatePosLabel()
+                }
+            }
+            nudgeRow1.addView(b)
+        }
+        addNudge("◀ -10", -10, 0)
+        addNudge("▲ -10", 0, -10)
+        addNudge("▼ +10", 0, 10)
+        addNudge("▶ +10", 10, 0)
+        content.addView(nudgeRow1)
+
+        val nudgeRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun addNudge2(btnText: String, dx: Int, dy: Int) {
+            val b = Button(this).apply {
+                text = btnText
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#455A64"))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = 4
+                }
+                setOnClickListener {
+                    moveTargetBy(dx, dy)
+                    updatePosLabel()
+                }
+            }
+            nudgeRow2.addView(b)
+        }
+        addNudge2("◀ -1", -1, 0)
+        addNudge2("▲ -1", 0, -1)
+        addNudge2("▼ +1", 0, 1)
+        addNudge2("▶ +1", 1, 0)
+        content.addView(nudgeRow2)
+
         val btnTest = Button(this).apply {
             text = "اختبار نقرة على الهدف 🎯"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#00897B"))
         }
         btnTest.setOnClickListener {
-            dispatchClickOnce { }
+            // إخفاء الهدف مؤقتاً وقت الاختبار حتى تمر النقرة
+            setTargetTouchable(false)
+            dispatchClickOnce {
+                mainHandler.postDelayed({
+                    if (!isHolding) setTargetTouchable(true)
+                }, 80L)
+            }
         }
         content.addView(btnTest)
 
@@ -643,7 +818,8 @@ class AutoClickService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         isHolding = false
-        mainHandler.removeCallbacks(clickRunnable)
+        cancelPendingHold()
+        holdLoopRunnable?.let { mainHandler.removeCallbacks(it) }
         closePanel()
         try { triangleView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { targetView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
