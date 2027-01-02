@@ -1,18 +1,15 @@
+
 #include <jni.h>
 #include <string>
-#include <sstream>
-#include <iomanip>
-#include <fstream>
-#include <unistd.h>
 #include <sys/sysinfo.h>
+#include <unistd.h>
+#include <sstream>
+#include <fstream>
+#include <iomanip>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <android/log.h>
-#include <sys/sysinfo.h>
-#include <unistd.h>
-#include <sstream>
-
 #define LOG_TAG "GemePlasNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
