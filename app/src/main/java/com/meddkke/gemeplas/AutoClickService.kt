@@ -43,6 +43,7 @@ class AutoClickService : AccessibilityService() {
     private var triangleParams: WindowManager.LayoutParams? = null
     private var targetParams: WindowManager.LayoutParams? = null
     private var triggerParams: WindowManager.LayoutParams? = null
+    private var panelParams: WindowManager.LayoutParams? = null
 
     private var triangleSizeDp = 48
     private var triggerSizeDp = 76
@@ -53,7 +54,6 @@ class AutoClickService : AccessibilityService() {
     private var targetAlpha = 0.85f
     private var triggerAlpha = 0.9f
 
-    // التفعيل باللمس (Toggle) أو بزر الصوت
     private var isAutoClicking = false
     private var isVolumeHolding = false
     private var isPausedByOverlayTouch = false
@@ -85,13 +85,12 @@ class AutoClickService : AccessibilityService() {
         createTriangleOverlay()
         createTargetOverlay()
         createTriggerOverlay()
-        Toast.makeText(this, "خدمة Games Plus جاهزة ✓ (اضغط 🔥 للتشغيل، أو استمر بالضغط على زر خفض الصوت)", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "خدمة Games Plus جاهزة ✓", Toast.LENGTH_SHORT).show()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
-    // دعم الضغط المستمر على زر الصوت الجانبي (Volume Down)
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             when (event.action) {
@@ -125,7 +124,32 @@ class AutoClickService : AccessibilityService() {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    // ============ المثلث (ضغطتان لفتح اللوحة) ============
+    // ============ دالة رئيسية: تعيين FLAG_NOT_TOUCHABLE لكل النوافذ ============
+    private fun setAllOverlaysTouchable(touchable: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val notTouchModal = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val layoutInScreen = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+        fun update(params: WindowManager.LayoutParams?, view: View?) {
+            if (params == null || view == null) return
+            params.flags = if (touchable) {
+                notFocusable or notTouchModal or layoutInScreen
+            } else {
+                notFocusable or notTouchModal or layoutInScreen or flag
+            }
+            try {
+                windowManager.updateViewLayout(view, params)
+            } catch (_: Exception) {}
+        }
+
+        update(triangleParams, triangleView)
+        update(targetParams, targetView)
+        update(triggerParams, triggerView)
+        update(panelParams, panelContainer)
+    }
+
+    // ============ المثلث ============
     private fun createTriangleOverlay() {
         val size = dpToPx(triangleSizeDp)
         val view = object : View(this) {
@@ -155,8 +179,7 @@ class AutoClickService : AccessibilityService() {
                 WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -248,8 +271,7 @@ class AutoClickService : AccessibilityService() {
                 WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -298,26 +320,6 @@ class AutoClickService : AccessibilityService() {
         windowManager.addView(view, params)
     }
 
-    private fun setTargetTouchable(touchable: Boolean) {
-        val p = targetParams ?: return
-        val v = targetView ?: return
-        p.flags = if (touchable) {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_SPLIT_TOUCH or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        try {
-            windowManager.updateViewLayout(v, p)
-        } catch (_: Exception) {}
-    }
-
     private fun moveTargetBy(dx: Int, dy: Int) {
         val p = targetParams ?: return
         val v = targetView ?: return
@@ -340,7 +342,7 @@ class AutoClickService : AccessibilityService() {
         return Pair(sw / 2f, sh / 2f)
     }
 
-    // ============ زر التشغيل 🔥 (كبسة وحدة تشغيل، كبسة ثانية إيقاف) ============
+    // ============ زر التشغيل 🔥 ============
     private fun createTriggerOverlay() {
         val size = dpToPx(triggerSizeDp)
         val tv = TextView(this).apply {
@@ -363,8 +365,7 @@ class AutoClickService : AccessibilityService() {
                 WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -445,9 +446,8 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    // ============ محرك النقر الآمن ============
+    // ============ محرك النقر ============
     private fun startClickLoopIfNeeded() {
-        setTargetTouchable(false)
         if (isClickLoopRunning) return
         isClickLoopRunning = true
 
@@ -479,7 +479,6 @@ class AutoClickService : AccessibilityService() {
         clickLoopRunnable = null
         dispatchToken++
         isDispatching = false
-        setTargetTouchable(true)
     }
 
     private fun dispatchClickOnce(onDone: () -> Unit) {
@@ -487,6 +486,9 @@ class AutoClickService : AccessibilityService() {
         isDispatching = true
         dispatchToken++
         val myToken = dispatchToken
+
+        // 1. اجعل كل النوافذ غير قابلة للمس قبل النقر
+        setAllOverlaysTouchable(false)
 
         val (cx, cy) = getTargetCenter()
         val path = Path().apply { moveTo(cx, cy) }
@@ -496,12 +498,15 @@ class AutoClickService : AccessibilityService() {
         val cb = object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (myToken == dispatchToken) {
+                    // 2. أعد اللمس بعد الانتهاء
+                    setAllOverlaysTouchable(true)
                     isDispatching = false
                     onDone()
                 }
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 if (myToken == dispatchToken) {
+                    setAllOverlaysTouchable(true)
                     isDispatching = false
                     onDone()
                 }
@@ -511,6 +516,7 @@ class AutoClickService : AccessibilityService() {
         mainHandler.postDelayed({
             if (myToken == dispatchToken && isDispatching) {
                 dispatchToken++
+                setAllOverlaysTouchable(true)
                 isDispatching = false
                 onDone()
             }
@@ -520,6 +526,7 @@ class AutoClickService : AccessibilityService() {
             dispatchGesture(gesture, cb, mainHandler)
         } catch (_: Exception) {
             if (myToken == dispatchToken) {
+                setAllOverlaysTouchable(true)
                 isDispatching = false
                 onDone()
             }
@@ -566,8 +573,7 @@ class AutoClickService : AccessibilityService() {
             else
                 WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -645,7 +651,7 @@ class AutoClickService : AccessibilityService() {
             content.addView(sb)
         }
 
-        addLabel("التشغيل: كبسة على 🔥 (تشغيل/إيقاف) أو استمر بالضغط على زر خفض الصوت 📱 (Volume Down)")
+        addLabel("التشغيل: كبسة على 🔥 (تشغيل/إيقاف) أو استمر بالضغط على زر خفض الصوت 📱")
 
         val speedLabel = TextView(this).apply {
             text = "سرعة النقر: $clickIntervalMs ms"
@@ -804,12 +810,14 @@ class AutoClickService : AccessibilityService() {
         container.addView(scroll)
 
         panelContainer = container
+        panelParams = params
         windowManager.addView(container, params)
     }
 
     private fun closePanel() {
         panelContainer?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
         panelContainer = null
+        panelParams = null
         panelExpanded = false
     }
 
