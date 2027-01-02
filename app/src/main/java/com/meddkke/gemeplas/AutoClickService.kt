@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -47,21 +48,21 @@ class AutoClickService : AccessibilityService() {
     private var triggerSizeDp = 76
     private var targetSizeDp = 56
 
-    private var clickIntervalMs = 30L
-    private var clickDurationMs = 15L
+    private var clickIntervalMs = 35L
+    private var clickDurationMs = 12L
     private var targetAlpha = 0.85f
     private var triggerAlpha = 0.9f
 
-    private var isHolding = false
+    // التفعيل باللمس (Toggle) أو بزر الصوت
+    private var isAutoClicking = false
+    private var isVolumeHolding = false
+    private var isPausedByOverlayTouch = false
+
+    private var isClickLoopRunning = false
     private var isDispatching = false
     private var dispatchToken = 0
 
-    private var physicalTouchDeviceId = -1
-    private var triggerPointerId = -1
-    private var triggerTouchActive = false
-
-    private var pendingHoldRunnable: Runnable? = null
-    private var holdLoopRunnable: Runnable? = null
+    private var clickLoopRunnable: Runnable? = null
 
     private var panelExpanded = false
     private var tapCount = 0
@@ -84,26 +85,35 @@ class AutoClickService : AccessibilityService() {
         createTriangleOverlay()
         createTargetOverlay()
         createTriggerOverlay()
-        Toast.makeText(this, "خدمة النقر جاهزة ✓", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "خدمة Games Plus جاهزة ✓ (اضغط 🔥 للتشغيل، أو استمر بالضغط على زر خفض الصوت)", Toast.LENGTH_LONG).show()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
-    // ✅ التوقيع الصحيح (بدون ?) موجود في SDK 34
-    override fun onMotionEvent(event: MotionEvent) {
-        if (!isHolding) return
-        if (event.deviceId != physicalTouchDeviceId) return
-        if (triggerPointerId < 0) return
-
-        val action = event.actionMasked
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
-            val idx = event.actionIndex
-            val pid = event.getPointerId(idx)
-            if (pid == triggerPointerId) {
-                stopHolding()
+    // دعم الضغط المستمر على زر الصوت الجانبي (Volume Down)
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (!isVolumeHolding) {
+                        isVolumeHolding = true
+                        startClickLoopIfNeeded()
+                    }
+                    return true
+                }
+                KeyEvent.ACTION_UP -> {
+                    if (isVolumeHolding) {
+                        isVolumeHolding = false
+                        if (!isAutoClicking) {
+                            stopClickLoop()
+                        }
+                    }
+                    return true
+                }
             }
         }
+        return super.onKeyEvent(event)
     }
 
     private fun screenSize(): Pair<Int, Int> {
@@ -165,6 +175,7 @@ class AutoClickService : AccessibilityService() {
                 if (event == null || v == null) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
@@ -183,6 +194,7 @@ class AutoClickService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
+                        isPausedByOverlayTouch = false
                         if (!moved) {
                             val now = System.currentTimeMillis()
                             if (now - lastTapTime < 500) tapCount++ else tapCount = 1
@@ -192,6 +204,10 @@ class AutoClickService : AccessibilityService() {
                                 togglePanel()
                             }
                         }
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
@@ -250,9 +266,9 @@ class AutoClickService : AccessibilityService() {
 
             override fun onTouch(v: View?, event: MotionEvent?): Boolean {
                 if (event == null || v == null) return false
-                if (isHolding) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
@@ -266,6 +282,10 @@ class AutoClickService : AccessibilityService() {
                         params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - v.width))
                         params.y = (initY + dy.toInt()).coerceIn(0, max(0, sh - v.height))
                         windowManager.updateViewLayout(v, params)
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
@@ -320,7 +340,7 @@ class AutoClickService : AccessibilityService() {
         return Pair(sw / 2f, sh / 2f)
     }
 
-    // ============ زر التشغيل 🔥 ============
+    // ============ زر التشغيل 🔥 (كبسة وحدة تشغيل، كبسة ثانية إيقاف) ============
     private fun createTriggerOverlay() {
         val size = dpToPx(triggerSizeDp)
         val tv = TextView(this).apply {
@@ -363,26 +383,19 @@ class AutoClickService : AccessibilityService() {
                 if (event == null || v == null) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
                         downRawY = event.rawY
                         moved = false
-                        physicalTouchDeviceId = event.deviceId
-                        triggerPointerId = event.getPointerId(0)
-                        triggerTouchActive = true
-                        scheduleHoldStart()
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
                         if (abs(dx) > 14f || abs(dy) > 14f) {
-                            if (!moved) {
-                                moved = true
-                                cancelPendingHold()
-                                if (isHolding) stopHolding()
-                            }
+                            moved = true
                             val (sw, sh) = screenSize()
                             params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - v.width))
                             params.y = (initY + dy.toInt()).coerceIn(0, max(0, sh - v.height))
@@ -391,17 +404,14 @@ class AutoClickService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
-                        triggerTouchActive = false
-                        cancelPendingHold()
-                        if (isHolding) stopHolding()
+                        isPausedByOverlayTouch = false
+                        if (!moved) {
+                            toggleAutoClick()
+                        }
                         return true
                     }
                     MotionEvent.ACTION_CANCEL -> {
-                        // لا نوقف إذا كنا لسا نضغط فعلياً (سيأتي UP الحقيقي عبر onMotionEvent)
-                        if (isHolding) {
-                            return true
-                        }
-                        cancelPendingHold()
+                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
@@ -414,23 +424,20 @@ class AutoClickService : AccessibilityService() {
         windowManager.addView(tv, params)
     }
 
-    private fun scheduleHoldStart() {
-        cancelPendingHold()
-        val r = Runnable {
-            if (!isHolding) {
-                startHolding()
+    private fun toggleAutoClick() {
+        isAutoClicking = !isAutoClicking
+        if (isAutoClicking) {
+            setTriggerVisual(true)
+            startClickLoopIfNeeded()
+        } else {
+            setTriggerVisual(false)
+            if (!isVolumeHolding) {
+                stopClickLoop()
             }
         }
-        pendingHoldRunnable = r
-        mainHandler.postDelayed(r, 100L)
     }
 
-    private fun cancelPendingHold() {
-        pendingHoldRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingHoldRunnable = null
-    }
-
-    private fun setTriggerState(active: Boolean) {
+    private fun setTriggerVisual(active: Boolean) {
         triggerView?.text = if (active) "■" else "🔥"
         triggerView?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -438,11 +445,45 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    // ============ محرك النقر السريع والآمن ============
-    private fun dispatchClickOnce(onDone: () -> Unit) {
-        if (isDispatching) {
-            return
+    // ============ محرك النقر الآمن ============
+    private fun startClickLoopIfNeeded() {
+        setTargetTouchable(false)
+        if (isClickLoopRunning) return
+        isClickLoopRunning = true
+
+        val loop = object : Runnable {
+            override fun run() {
+                if (!isClickLoopRunning) return
+                if (isPausedByOverlayTouch) {
+                    mainHandler.postDelayed(this, 15L)
+                    return
+                }
+                if (isDispatching) {
+                    mainHandler.postDelayed(this, 10L)
+                    return
+                }
+                dispatchClickOnce {
+                    if (isClickLoopRunning) {
+                        mainHandler.postDelayed(this, clickIntervalMs.coerceAtLeast(20L))
+                    }
+                }
+            }
         }
+        clickLoopRunnable = loop
+        mainHandler.post(loop)
+    }
+
+    private fun stopClickLoop() {
+        isClickLoopRunning = false
+        clickLoopRunnable?.let { mainHandler.removeCallbacks(it) }
+        clickLoopRunnable = null
+        dispatchToken++
+        isDispatching = false
+        setTargetTouchable(true)
+    }
+
+    private fun dispatchClickOnce(onDone: () -> Unit) {
+        if (isDispatching) return
         isDispatching = true
         dispatchToken++
         val myToken = dispatchToken
@@ -483,44 +524,6 @@ class AutoClickService : AccessibilityService() {
                 onDone()
             }
         }
-    }
-
-    private fun startHolding() {
-        if (isHolding) return
-        isHolding = true
-        setTriggerState(true)
-        setTargetTouchable(false)
-
-        val loop = object : Runnable {
-            override fun run() {
-                if (!isHolding) return
-                if (isDispatching) {
-                    mainHandler.postDelayed(this, 5L)
-                    return
-                }
-                dispatchClickOnce {
-                    if (isHolding) {
-                        mainHandler.postDelayed(this, clickIntervalMs.coerceAtLeast(20L))
-                    }
-                }
-            }
-        }
-        holdLoopRunnable = loop
-        mainHandler.post(loop)
-    }
-
-    private fun stopHolding() {
-        if (!isHolding) return
-        isHolding = false
-        cancelPendingHold()
-        holdLoopRunnable?.let { mainHandler.removeCallbacks(it) }
-        holdLoopRunnable = null
-        dispatchToken++
-        isDispatching = false
-        setTriggerState(false)
-        setTargetTouchable(true)
-        triggerPointerId = -1
-        triggerTouchActive = false
     }
 
     // ============ لوحة التحكم ============
@@ -582,6 +585,7 @@ class AutoClickService : AccessibilityService() {
                 if (event == null || v == null) return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        isPausedByOverlayTouch = true
                         initX = params.x
                         initY = params.y
                         downRawX = event.rawX
@@ -594,6 +598,10 @@ class AutoClickService : AccessibilityService() {
                         params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - panelWidth))
                         params.y = (initY + dy.toInt()).coerceIn(0, max(0, sh - 200))
                         windowManager.updateViewLayout(container, params)
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isPausedByOverlayTouch = false
                         return true
                     }
                 }
@@ -637,7 +645,7 @@ class AutoClickService : AccessibilityService() {
             content.addView(sb)
         }
 
-        addLabel("اضغط باستمرار على 🔥 للنقر السريع، وارفع إصبعك للإيقاف الفوري")
+        addLabel("التشغيل: كبسة على 🔥 (تشغيل/إيقاف) أو استمر بالضغط على زر خفض الصوت 📱 (Volume Down)")
 
         val speedLabel = TextView(this).apply {
             text = "سرعة النقر: $clickIntervalMs ms"
@@ -765,12 +773,7 @@ class AutoClickService : AccessibilityService() {
             setBackgroundColor(Color.parseColor("#00897B"))
         }
         btnTest.setOnClickListener {
-            setTargetTouchable(false)
-            dispatchClickOnce {
-                mainHandler.postDelayed({
-                    if (!isHolding) setTargetTouchable(true)
-                }, 80L)
-            }
+            dispatchClickOnce { }
         }
         content.addView(btnTest)
 
@@ -780,7 +783,9 @@ class AutoClickService : AccessibilityService() {
             setBackgroundColor(Color.parseColor("#B71C1C"))
         }
         btnStopService.setOnClickListener {
-            stopHolding()
+            isAutoClicking = false
+            isVolumeHolding = false
+            stopClickLoop()
             closePanel()
             try { disableSelf() } catch (_: Exception) { stopSelf() }
         }
@@ -810,9 +815,9 @@ class AutoClickService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
-        isHolding = false
-        cancelPendingHold()
-        holdLoopRunnable?.let { mainHandler.removeCallbacks(it) }
+        isAutoClicking = false
+        isVolumeHolding = false
+        stopClickLoop()
         closePanel()
         try { triangleView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { targetView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
