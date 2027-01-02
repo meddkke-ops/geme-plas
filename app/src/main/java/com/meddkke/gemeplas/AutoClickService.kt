@@ -13,7 +13,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.DisplayMetrics
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
@@ -34,6 +33,9 @@ class AutoClickService : AccessibilityService() {
     private var startStopView: TextView? = null
     private var fpsView: TextView? = null
     private var boostPadView: View? = null
+
+    private var triangleParams: WindowManager.LayoutParams? = null
+    private var triangleSizeDp = 48
 
     private var autoClickEnabled = false
     private var autoClickX = 300f
@@ -93,7 +95,7 @@ class AutoClickService : AccessibilityService() {
 
     // ============ المثلث المقلوب (القائمة) ============
     private fun createTriangleOverlay() {
-        val size = dp(48)
+        val size = dp(triangleSizeDp)
         val view = object : View(this) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#00E5FF")
@@ -151,6 +153,7 @@ class AutoClickService : AccessibilityService() {
                         val dy = (event.rawY - initialTouchY).toInt()
                         if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true
                         params.x = (initialX + dx).coerceAtLeast(0)
+                        params.y = (initialY + dy).coerceAtLeast(0)
                         windowManager.updateViewLayout(v, params)
                         return true
                     }
@@ -172,7 +175,17 @@ class AutoClickService : AccessibilityService() {
         })
 
         triangleView = view
+        triangleParams = params
         windowManager.addView(view, params)
+    }
+
+    private fun updateTriangleSize(sizeDp: Int) {
+        val size = dp(sizeDp)
+        triangleParams?.let { params ->
+            params.width = size
+            params.height = size
+            triangleView?.let { windowManager.updateViewLayout(it, params) }
+        }
     }
 
     // ============ العلامة الحمراء (مكان النقر) ============
@@ -521,6 +534,28 @@ class AutoClickService : AccessibilityService() {
         }
         panel.addView(alphaSeek)
 
+        val triangleLabel = TextView(this).apply {
+            text = "حجم المثلث: ${triangleSizeDp}dp"
+            setTextColor(Color.WHITE)
+        }
+        panel.addView(triangleLabel)
+
+        val triangleSeek = SeekBar(this).apply {
+            max = 80 - 24
+            progress = triangleSizeDp - 24
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val newSize = progress + 24
+                    triangleSizeDp = newSize
+                    triangleLabel.text = "حجم المثلث: ${newSize}dp"
+                    updateTriangleSize(newSize)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        panel.addView(triangleSeek)
+
         val macroLabel = TextView(this).apply {
             text = "عدد نقرات الماكرو: $macroCount"
             setTextColor(Color.WHITE)
@@ -609,8 +644,16 @@ class AutoClickService : AccessibilityService() {
         }
         panel.addView(ySeek)
 
+        val btnStopApp = Button(this).apply {
+            text = "إيقاف التطبيق"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#B71C1C"))
+        }
+        btnStopApp.setOnClickListener { stopServiceAndOverlays() }
+        panel.addView(btnStopApp)
+
         val btnClose = Button(this).apply {
-            text = "إغلاق"
+            text = "إغلاق اللوحة"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#424242"))
         }
@@ -711,6 +754,22 @@ class AutoClickService : AccessibilityService() {
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    private fun stopServiceAndOverlays() {
+        autoClickRunnable?.let { clickHandler?.removeCallbacks(it) }
+        autoClickEnabled = false
+        closePanel()
+        try { triangleView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
+        try { crosshairView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
+        try { startStopView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
+        try { boostPadView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
+        try { fpsView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            disableSelf()
+        } else {
+            stopSelf()
+        }
     }
 
     private fun dp(value: Int): Int {
